@@ -208,9 +208,9 @@ class QueryProcessor:
     def _tokenize(self, text: str) -> List[str]:
         """Tokenize text into words/terms.
         
-        Uses a hybrid approach:
-        - Split on whitespace and punctuation for English
-        - Character-based extraction for Chinese (simple approach)
+        策略与稀疏编码（BM25）的中文处理保持一致：
+        - 英文/数字：正则提取单词（含下划线、连字符）
+        - 中文：对连续中文片段做 2-gram 切分，以提升中文检索的召回
         
         Args:
             text: Text to tokenize
@@ -219,29 +219,32 @@ class QueryProcessor:
             List of tokens
         """
         tokens: List[str] = []
-        
-        # Split on whitespace and common delimiters
-        # Keep alphanumeric, Chinese characters, hyphens, underscores
-        pattern = re.compile(r'[\w\u4e00-\u9fff]+[-_\w\u4e00-\u9fff]*', re.UNICODE)
-        raw_tokens = pattern.findall(text)
-        
-        for token in raw_tokens:
-            # Check if token contains Chinese characters
-            if re.search(r'[\u4e00-\u9fff]', token):
-                # For mixed Chinese-English tokens, split carefully
-                # Extract Chinese sequences and non-Chinese sequences separately
-                parts = re.findall(r'[\u4e00-\u9fff]+|[a-zA-Z0-9_-]+', token)
-                for part in parts:
-                    if re.match(r'[\u4e00-\u9fff]+', part):
-                        # Chinese: add as single token (could do char-level later)
-                        tokens.append(part)
-                    else:
-                        # English/number: add as-is
-                        tokens.append(part)
+
+        chinese_re = re.compile(r'[\u4e00-\u9fff]+')
+        alnum_re = re.compile(r'[A-Za-z0-9_-]+')
+
+        last_end = 0
+        for m in chinese_re.finditer(text):
+            # 先处理前面的非中文部分（英文、数字等）
+            non_zh = text[last_end:m.start()]
+            if non_zh:
+                tokens.extend(alnum_re.findall(non_zh))
+
+            zh_block = m.group(0)
+            # 中文连续片段做 2-gram 切分
+            if len(zh_block) == 1:
+                tokens.append(zh_block)
             else:
-                # Pure English/number token
-                tokens.append(token)
-        
+                for i in range(len(zh_block) - 1):
+                    tokens.append(zh_block[i : i + 2])
+
+            last_end = m.end()
+
+        # 处理最后一段非中文
+        tail = text[last_end:]
+        if tail:
+            tokens.extend(alnum_re.findall(tail))
+
         return tokens
     
     def _filter_keywords(self, tokens: List[str]) -> List[str]:

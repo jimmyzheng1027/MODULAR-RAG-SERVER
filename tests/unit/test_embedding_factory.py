@@ -141,134 +141,57 @@ class TestFakeEmbedding:
 
 
 class TestEmbeddingFactory:
-    """Tests for EmbeddingFactory."""
-    
-    def setup_method(self):
-        """Reset factory registry before each test."""
-        EmbeddingFactory._PROVIDERS.clear()
-    
-    def test_register_provider_success(self):
-        """Registering valid provider should succeed."""
-        EmbeddingFactory.register_provider("fake", FakeEmbedding)
-        assert "fake" in EmbeddingFactory._PROVIDERS
-        assert EmbeddingFactory._PROVIDERS["fake"] == FakeEmbedding
-    
-    def test_register_provider_case_insensitive(self):
-        """Provider names should be normalized to lowercase."""
-        EmbeddingFactory.register_provider("OpenAI", FakeEmbedding)
-        assert "openai" in EmbeddingFactory._PROVIDERS
-    
-    def test_register_provider_invalid_class(self):
-        """Registering non-BaseEmbedding class should raise ValueError."""
-        
-        class NotAnEmbedding:
-            pass
-        
-        with pytest.raises(ValueError, match="must inherit from BaseEmbedding"):
-            EmbeddingFactory.register_provider("invalid", NotAnEmbedding)  # type: ignore
-    
-    def test_list_providers_empty(self):
-        """list_providers should return empty list when no providers registered."""
-        assert EmbeddingFactory.list_providers() == []
-    
-    def test_list_providers_sorted(self):
-        """list_providers should return sorted provider names."""
-        EmbeddingFactory.register_provider("zebra", FakeEmbedding)
-        EmbeddingFactory.register_provider("alpha", FakeEmbedding)
-        EmbeddingFactory.register_provider("beta", FakeEmbedding)
-        
-        providers = EmbeddingFactory.list_providers()
-        assert providers == ["alpha", "beta", "zebra"]
-    
-    def test_create_success(self):
-        """Creating registered provider should succeed."""
-        EmbeddingFactory.register_provider("fake", FakeEmbedding)
-        
-        settings = MagicMock()
-        settings.embedding.provider = "fake"
-        
-        embedding = EmbeddingFactory.create(settings)
-        
-        assert isinstance(embedding, FakeEmbedding)
-        assert embedding.settings == settings
-    
-    def test_create_case_insensitive(self):
-        """Provider lookup should be case-insensitive."""
-        EmbeddingFactory.register_provider("fake", FakeEmbedding)
-        
-        settings = MagicMock()
-        settings.embedding.provider = "FAKE"
-        
-        embedding = EmbeddingFactory.create(settings)
-        assert isinstance(embedding, FakeEmbedding)
-    
-    def test_create_with_overrides(self):
-        """Factory should pass override kwargs to provider constructor."""
-        EmbeddingFactory.register_provider("fake", FakeEmbedding)
-        
-        settings = MagicMock()
-        settings.embedding.provider = "fake"
-        
-        embedding = EmbeddingFactory.create(settings, dimension=1024)
-        assert embedding.dimension == 1024
-    
-    def test_create_unknown_provider(self):
-        """Creating unregistered provider should raise clear error."""
-        EmbeddingFactory.register_provider("fake", FakeEmbedding)
-        
-        settings = MagicMock()
-        settings.embedding.provider = "unknown"
-        
-        with pytest.raises(ValueError) as exc_info:
-            EmbeddingFactory.create(settings)
-        
-        error_message = str(exc_info.value)
-        assert "Unsupported Embedding provider: 'unknown'" in error_message
-        assert "Available providers:" in error_message
-    
-    def test_create_missing_provider_config(self):
-        """Missing provider in settings should raise clear error."""
-        settings = MagicMock()
-        del settings.embedding  # Simulate missing config
-        
-        with pytest.raises(ValueError) as exc_info:
-            EmbeddingFactory.create(settings)
-        
-        error_message = str(exc_info.value)
-        assert "Missing required configuration" in error_message
-        assert "settings.embedding.provider" in error_message
-        assert "settings.yaml" in error_message
-    
-    def test_create_provider_instantiation_failure(self):
-        """Provider constructor errors should be wrapped in RuntimeError."""
-        
-        class BrokenEmbedding(BaseEmbedding):
-            def __init__(self, settings: Any, **kwargs: Any):
-                raise ValueError("Intentional init error")
-            
-            def embed(self, texts: List[str], trace: Optional[Any] = None, **kwargs: Any) -> List[List[float]]:
-                return [[0.0]]
-        
-        EmbeddingFactory.register_provider("broken", BrokenEmbedding)
-        
-        settings = MagicMock()
-        settings.embedding.provider = "broken"
-        
-        with pytest.raises(RuntimeError) as exc_info:
-            EmbeddingFactory.create(settings)
-        
-        error_message = str(exc_info.value)
-        assert "Failed to instantiate Embedding provider 'broken'" in error_message
-        assert "Intentional init error" in error_message
-    
-    def test_create_no_providers_registered(self):
-        """Creating provider when registry is empty should show helpful message."""
-        settings = MagicMock()
-        settings.embedding.provider = "openai"
-        
-        with pytest.raises(ValueError) as exc_info:
-            EmbeddingFactory.create(settings)
-        
-        error_message = str(exc_info.value)
-        assert "Unsupported Embedding provider: 'openai'" in error_message
-        assert "Available providers: none" in error_message
+    """Tests for EmbeddingFactory (LangChain-backed)."""
+
+    def test_create_delegates_to_lc_factory(self):
+        """create() should delegate to LCLLMFactory.create_embedding."""
+        from unittest.mock import patch
+
+        mock_lc_emb = MagicMock()
+        with patch(
+            "src.libs.lc_llm.LCLLMFactory.create_embedding",
+            return_value=mock_lc_emb,
+        ):
+            settings = MagicMock()
+            settings.embedding.provider = "openai"
+            settings.embedding.model = "text-embedding-3-small"
+            settings.embedding.dimensions = 1536
+
+            embedding = EmbeddingFactory.create(settings)
+
+            from src.libs.embedding.langchain_embedding import LangChainEmbeddingAdapter
+            assert isinstance(embedding, LangChainEmbeddingAdapter)
+            assert embedding.get_dimension() == 1536
+
+    def test_create_returns_base_embedding(self):
+        """Returned object should satisfy BaseEmbedding interface."""
+        from unittest.mock import patch
+
+        mock_lc_emb = MagicMock()
+        mock_lc_emb.embed_documents.return_value = [[0.1, 0.2]]
+        with patch(
+            "src.libs.lc_llm.LCLLMFactory.create_embedding",
+            return_value=mock_lc_emb,
+        ):
+            settings = MagicMock()
+            settings.embedding.provider = "openai"
+            settings.embedding.model = "m"
+            settings.embedding.dimensions = None
+
+            embedding = EmbeddingFactory.create(settings)
+            assert isinstance(embedding, BaseEmbedding)
+
+            result = embedding.embed(["hello"])
+            assert result == [[0.1, 0.2]]
+            mock_lc_emb.embed_documents.assert_called_once_with(["hello"])
+
+    def test_list_providers_delegates(self):
+        """list_providers should delegate to LCLLMFactory."""
+        from unittest.mock import patch
+
+        with patch(
+            "src.libs.lc_llm.LCLLMFactory.list_providers",
+            return_value=["ollama", "openai"],
+        ):
+            providers = EmbeddingFactory.list_providers()
+            assert providers == ["ollama", "openai"]

@@ -162,20 +162,18 @@ class ListCollectionsTool:
                 "Install it with: pip install chromadb"
             )
         
-        persist_path = Path(self.config.persist_directory).resolve()
+        from src.core.settings import resolve_path
+
+        persist_path = resolve_path(self.config.persist_directory)
         
         if not persist_path.exists():
             logger.warning(f"ChromaDB directory does not exist: {persist_path}")
-            # Return client anyway - it will just have no collections
             persist_path.mkdir(parents=True, exist_ok=True)
         
         try:
             client = chromadb.PersistentClient(
                 path=str(persist_path),
-                settings=ChromaSettings(
-                    anonymized_telemetry=False,
-                    allow_reset=True,
-                )
+                settings=ChromaSettings(anonymized_telemetry=False),
             )
             return client
         except Exception as e:

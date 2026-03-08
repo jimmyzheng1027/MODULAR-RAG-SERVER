@@ -20,22 +20,41 @@ class BaseTransform(ABC):
         - Graceful Degradation: Returns original chunk on unrecoverable errors
     """
     
-    @abstractmethod
-    def transform(
-        self,
-        chunks: List[Chunk],
-        trace: Optional[TraceContext] = None
-    ) -> List[Chunk]:
-        """Transform a list of chunks.
+@abstractmethod
+def transform(
+    self,
+    chunks: List[Chunk],
+    trace: Optional[TraceContext] = None
+) -> List[Chunk]:
+    """Transform a list of chunks.
+    
+    Args:
+        chunks: List of chunks to transform
+        trace: Optional trace context for observability
         
-        Args:
-            chunks: List of chunks to transform
-            trace: Optional trace context for observability
-            
-        Returns:
-            List of transformed chunks (same length as input)
-            
-        Raises:
-            ValueError: If input validation fails
-        """
-        pass
+    Returns:
+        List of transformed chunks (same length as input)
+        
+    Raises:
+        ValueError: If input validation fails
+    """
+    pass
+
+def _clone_chunk_with_metadata_updates(
+    self,
+    chunk: Chunk,
+    metadata_updates: dict | None = None,
+) -> Chunk:
+    """Utility to create a new Chunk with merged metadata.
+    
+    This avoids accidental in-place mutation of existing Chunk objects.
+    """
+    base_metadata = dict(chunk.metadata or {})
+    if metadata_updates:
+        base_metadata.update(metadata_updates)
+    return Chunk(
+        id=chunk.id,
+        text=chunk.text,
+        metadata=base_metadata,
+        source_ref=chunk.source_ref,
+    )

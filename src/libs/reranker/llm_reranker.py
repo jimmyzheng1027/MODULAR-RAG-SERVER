@@ -11,9 +11,12 @@ import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import HumanMessage
+
 from src.core.settings import resolve_path
-from src.libs.llm.base_llm import BaseLLM, Message
-from src.libs.llm.llm_factory import LLMFactory
+from src.core.trace.langchain_callback import LangChainTraceCallback
+from src.libs.lc_llm import LCLLMFactory
 from src.libs.reranker.base_reranker import BaseReranker
 
 
@@ -40,8 +43,8 @@ class LLMReranker(BaseReranker):
         self,
         settings: Any,
         prompt_path: Optional[str] = None,
-        llm: Optional[BaseLLM] = None,
-        **kwargs: Any
+        llm: Optional[BaseChatModel] = None,
+        **kwargs: Any,
     ) -> None:
         """Initialize the LLM Reranker.
         
@@ -55,7 +58,7 @@ class LLMReranker(BaseReranker):
         """
         self.settings = settings
         self.prompt_path = prompt_path or str(resolve_path("config/prompts/rerank.txt"))
-        self.llm = llm or LLMFactory.create(settings)
+        self.llm = llm or LCLLMFactory.create(settings)
         self.kwargs = kwargs
         
         # Load prompt template
@@ -239,13 +242,14 @@ class LLMReranker(BaseReranker):
         except Exception as e:
             raise LLMRerankError(f"Failed to build rerank prompt: {e}") from e
         
-        # Call LLM
         try:
-            messages = [Message(role="user", content=prompt)]
-            response = self.llm.chat(messages, trace=trace, **kwargs)
-            response_text = response.content
+            messages = [HumanMessage(content=prompt)]
+            config: dict[str, Any] = {}
+            if trace:
+                config["callbacks"] = [LangChainTraceCallback(trace)]
+            response = self.llm.invoke(messages, config=config)
+            response_text = response.content if hasattr(response, "content") else str(response)
         except Exception as e:
-            # Return fallback signal - let upstream decide how to handle
             raise LLMRerankError(f"LLM call failed during reranking: {e}") from e
         
         # Parse response

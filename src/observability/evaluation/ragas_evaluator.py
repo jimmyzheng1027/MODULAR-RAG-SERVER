@@ -192,11 +192,20 @@ class RagasEvaluator(BaseEvaluator):
 
         return scores
 
+    OPENAI_COMPATIBLE_DEFAULTS: Dict[str, str] = {
+        "dashscope": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "deepseek": "https://api.deepseek.com/v1",
+        "qwen": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    }
+
     def _build_wrappers(self) -> tuple:
         """Build Ragas LLM and Embedding wrappers from project settings.
 
         Uses Ragas 0.4+ native API (InstructorLLM + OpenAIEmbeddings)
         instead of deprecated LangchainLLMWrapper.
+
+        Supports azure, openai, and OpenAI-compatible providers
+        (dashscope, deepseek, qwen, etc.) via base_url.
 
         Returns:
             Tuple of (llm_wrapper, embeddings_wrapper).
@@ -208,47 +217,50 @@ class RagasEvaluator(BaseEvaluator):
         if self.settings is None:
             raise ValueError("Settings required to create LLM for Ragas evaluation")
 
-        # ── LLM ──
-        llm_cfg = self.settings.llm
-        provider = llm_cfg.provider.lower()
+        llm_client = self._create_async_client(self.settings.llm, "LLM")
+        llm = llm_factory(self.settings.llm.model, client=llm_client, max_tokens=8192)
 
-        if provider == "azure":
-            llm_client = AsyncAzureOpenAI(
-                api_key=llm_cfg.api_key,
-                azure_endpoint=llm_cfg.azure_endpoint,
-                api_version=llm_cfg.api_version or "2024-02-15-preview",
-            )
-        elif provider == "openai":
-            llm_client = AsyncOpenAI(api_key=llm_cfg.api_key)
-        else:
-            raise ValueError(
-                f"Unsupported LLM provider for Ragas: '{provider}'. "
-                "Supported: azure, openai"
-            )
-
-        llm = llm_factory(llm_cfg.model, client=llm_client, max_tokens=8192)
-
-        # ── Embeddings ──
-        emb_cfg = self.settings.embedding
-        emb_provider = emb_cfg.provider.lower()
-
-        if emb_provider == "azure":
-            emb_client = AsyncAzureOpenAI(
-                api_key=emb_cfg.api_key,
-                azure_endpoint=emb_cfg.azure_endpoint,
-                api_version=emb_cfg.api_version or "2024-02-15-preview",
-            )
-        elif emb_provider == "openai":
-            emb_client = AsyncOpenAI(api_key=emb_cfg.api_key)
-        else:
-            raise ValueError(
-                f"Unsupported embedding provider for Ragas: '{emb_provider}'. "
-                "Supported: azure, openai"
-            )
-
-        embeddings = OpenAIEmbeddings(model=emb_cfg.model, client=emb_client)
+        emb_client = self._create_async_client(self.settings.embedding, "embedding")
+        embeddings = OpenAIEmbeddings(model=self.settings.embedding.model, client=emb_client)
 
         return llm, embeddings
+
+    def _create_async_client(self, cfg: Any, label: str) -> Any:
+        """Create an AsyncOpenAI or AsyncAzureOpenAI client from a config section.
+
+        Args:
+            cfg: LLMSettings or EmbeddingSettings with provider, api_key, etc.
+            label: Human-readable label for error messages.
+
+        Returns:
+            An async OpenAI-compatible client.
+        """
+        from openai import AsyncAzureOpenAI, AsyncOpenAI
+
+        provider = cfg.provider.lower()
+
+        if provider == "azure":
+            return AsyncAzureOpenAI(
+                api_key=cfg.api_key,
+                azure_endpoint=cfg.azure_endpoint,
+                api_version=getattr(cfg, "api_version", None) or "2024-02-15-preview",
+            )
+
+        if provider == "openai":
+            return AsyncOpenAI(api_key=cfg.api_key)
+
+        base_url = getattr(cfg, "base_url", None)
+        if not base_url:
+            base_url = self.OPENAI_COMPATIBLE_DEFAULTS.get(provider)
+
+        if base_url:
+            return AsyncOpenAI(api_key=cfg.api_key, base_url=base_url)
+
+        raise ValueError(
+            f"Unsupported {label} provider for Ragas: '{provider}'. "
+            f"Supported: azure, openai, {', '.join(sorted(self.OPENAI_COMPATIBLE_DEFAULTS))}. "
+            "Or set base_url in settings for any OpenAI-compatible endpoint."
+        )
 
     def _extract_texts(self, chunks: List[Any]) -> List[str]:
         """Extract text strings from various chunk representations.

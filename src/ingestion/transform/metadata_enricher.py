@@ -5,12 +5,15 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import List, Optional, Dict, Any, Tuple
 from pathlib import Path
 
+from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import HumanMessage
+
 from src.core.settings import Settings, resolve_path
 from src.core.types import Chunk
 from src.core.trace.trace_context import TraceContext
+from src.core.trace.langchain_callback import LangChainTraceCallback
 from src.ingestion.transform.base_transform import BaseTransform
-from src.libs.llm.llm_factory import LLMFactory
-from src.libs.llm.base_llm import BaseLLM, Message
+from src.libs.lc_llm import LCLLMFactory
 from src.observability.logger import get_logger
 
 logger = get_logger(__name__)
@@ -46,7 +49,7 @@ class MetadataEnricher(BaseTransform):
     def __init__(
         self,
         settings: Settings,
-        llm: Optional[BaseLLM] = None,
+        llm: Optional[BaseChatModel] = None,
         prompt_path: Optional[str] = None
     ):
         """Initialize MetadataEnricher.
@@ -74,12 +77,12 @@ class MetadataEnricher(BaseTransform):
         self.use_llm = enricher_config.get('use_llm', False) if enricher_config else False
         
     @property
-    def llm(self) -> Optional[BaseLLM]:
-        """Lazy-load LLM instance."""
+    def llm(self) -> Optional[BaseChatModel]:
+        """Lazy-load LangChain LLM instance."""
         if self.use_llm and self._llm is None:
             try:
-                self._llm = LLMFactory.create(self.settings)
-                logger.info("LLM initialized for metadata enrichment")
+                self._llm = LCLLMFactory.create(self.settings)
+                logger.info("LangChain LLM initialized for metadata enrichment")
             except Exception as e:
                 logger.warning(f"Failed to initialize LLM: {e}. Falling back to rule-based only.")
                 self.use_llm = False
@@ -473,22 +476,21 @@ class MetadataEnricher(BaseTransform):
             # Build prompt with text
             formatted_prompt = prompt.replace("{chunk_text}", text[:2000])  # Limit text length
             
-            # Call LLM
-            messages = [Message(role="user", content=formatted_prompt)]
-            response = self.llm.chat(messages)
-            
+            messages = [HumanMessage(content=formatted_prompt)]
+            config = {}
+            if trace:
+                config["callbacks"] = [LangChainTraceCallback(trace)]
+            response = self.llm.invoke(messages, config=config)
+
             if not response:
                 logger.warning("LLM returned empty response for metadata enrichment")
                 return None
-            
-            # Extract text from response (handle both string and ChatResponse object)
-            response_text = response
-            if hasattr(response, 'content'):
-                response_text = response.content
-            elif hasattr(response, 'text'):
-                response_text = response.text
-            elif not isinstance(response, str):
-                response_text = str(response)
+
+            response_text = response.content if hasattr(response, "content") else str(response)
+
+            if not response_text or not response_text.strip():
+                logger.warning("LLM returned empty content for metadata enrichment")
+                return None
             
             # Parse LLM response
             metadata = self._parse_llm_response(response_text)

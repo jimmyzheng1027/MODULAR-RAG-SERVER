@@ -5,12 +5,15 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import List, Optional, Tuple
 
+from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import HumanMessage
+
 from src.core.settings import Settings, resolve_path
 from src.core.types import Chunk
 from src.core.trace.trace_context import TraceContext
+from src.core.trace.langchain_callback import LangChainTraceCallback
 from src.ingestion.transform.base_transform import BaseTransform
-from src.libs.llm.llm_factory import LLMFactory
-from src.libs.llm.base_llm import BaseLLM, Message
+from src.libs.lc_llm import LCLLMFactory
 from src.observability.logger import get_logger
 
 logger = get_logger(__name__)
@@ -40,7 +43,7 @@ class ChunkRefiner(BaseTransform):
     def __init__(
         self,
         settings: Settings,
-        llm: Optional[BaseLLM] = None,
+        llm: Optional[BaseChatModel] = None,
         prompt_path: Optional[str] = None
     ):
         """Initialize ChunkRefiner.
@@ -63,12 +66,12 @@ class ChunkRefiner(BaseTransform):
         ).get('use_llm', False) if hasattr(settings, 'ingestion') else False
         
     @property
-    def llm(self) -> Optional[BaseLLM]:
-        """Lazy-load LLM instance."""
+    def llm(self) -> Optional[BaseChatModel]:
+        """Lazy-load LangChain LLM instance."""
         if self.use_llm and self._llm is None:
             try:
-                self._llm = LLMFactory.create(self.settings)
-                logger.info("LLM initialized for chunk refinement")
+                self._llm = LCLLMFactory.create(self.settings)
+                logger.info("LangChain LLM initialized for chunk refinement")
             except Exception as e:
                 logger.warning(f"Failed to initialize LLM: {e}. Falling back to rule-based only.")
                 self.use_llm = False
@@ -374,16 +377,13 @@ class ChunkRefiner(BaseTransform):
             
             prompt = prompt_template.replace('{text}', text)
             
-            # Call LLM with Message objects
-            messages = [Message(role="user", content=prompt)]
-            response = self.llm.chat(messages, trace=trace)
-            
-            # Extract text from ChatResponse
-            if isinstance(response, str):
-                refined_text = response
-            else:
-                # response is ChatResponse object
-                refined_text = response.content
+            messages = [HumanMessage(content=prompt)]
+            config = {}
+            if trace:
+                config["callbacks"] = [LangChainTraceCallback(trace)]
+            response = self.llm.invoke(messages, config=config)
+
+            refined_text = response.content if hasattr(response, "content") else str(response)
             
             if refined_text and refined_text.strip():
                 return refined_text.strip()

@@ -137,6 +137,8 @@ class RerankSettings:
     provider: str
     model: str
     top_k: int
+    api_key: Optional[str] = None
+    base_url: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -165,6 +167,22 @@ class VisionLLMSettings:
     azure_endpoint: Optional[str] = None
     deployment_name: Optional[str] = None
     base_url: Optional[str] = None
+    timeout: Optional[int] = None  # Request timeout in seconds (default used by client if not set)
+
+
+@dataclass(frozen=True)
+class GlmOcrSettings:
+    api_key: Optional[str] = None
+    use_zhipu_domain: bool = True
+    download_images: bool = True
+    api_mode: str = "file_parser"  # "file_parser" (multipart) or "layout_parsing" (base64)
+    timeout: int = 300
+
+
+@dataclass(frozen=True)
+class PdfLoaderSettings:
+    backend: str = "markitdown"  # "markitdown" | "glm_ocr"
+    glm_ocr: Optional[GlmOcrSettings] = None
 
 
 @dataclass(frozen=True)
@@ -173,8 +191,9 @@ class IngestionSettings:
     chunk_overlap: int
     splitter: str
     batch_size: int
-    chunk_refiner: Optional[Dict[str, Any]] = None  # 动态配置
-    metadata_enricher: Optional[Dict[str, Any]] = None  # 动态配置
+    chunk_refiner: Optional[Dict[str, Any]] = None
+    metadata_enricher: Optional[Dict[str, Any]] = None
+    financial_splitter: Optional[Dict[str, Any]] = None
 
 
 @dataclass(frozen=True)
@@ -188,6 +207,7 @@ class Settings:
     observability: ObservabilitySettings
     ingestion: Optional[IngestionSettings] = None
     vision_llm: Optional[VisionLLMSettings] = None
+    pdf_loader: Optional[PdfLoaderSettings] = None
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "Settings":
@@ -210,8 +230,9 @@ class Settings:
                 chunk_overlap=_require_int(ingestion, "chunk_overlap", "ingestion"),
                 splitter=_require_str(ingestion, "splitter", "ingestion"),
                 batch_size=_require_int(ingestion, "batch_size", "ingestion"),
-                chunk_refiner=ingestion.get("chunk_refiner"),  # 可选配置
-                metadata_enricher=ingestion.get("metadata_enricher"),  # 可选配置
+                chunk_refiner=ingestion.get("chunk_refiner"),
+                metadata_enricher=ingestion.get("metadata_enricher"),
+                financial_splitter=ingestion.get("financial_splitter"),
             )
 
         vision_llm_settings = None
@@ -227,6 +248,26 @@ class Settings:
                 azure_endpoint=vision_llm.get("azure_endpoint"),
                 deployment_name=vision_llm.get("deployment_name"),
                 base_url=vision_llm.get("base_url"),
+                timeout=vision_llm.get("timeout"),
+            )
+
+        pdf_loader_settings = None
+        if "pdf_loader" in data:
+            pdf_loader = _require_mapping(data, "pdf_loader", "settings")
+            glm_ocr_settings = None
+            if "glm_ocr" in pdf_loader:
+                glm_ocr_raw = pdf_loader["glm_ocr"]
+                if isinstance(glm_ocr_raw, dict):
+                    glm_ocr_settings = GlmOcrSettings(
+                        api_key=glm_ocr_raw.get("api_key") or None,
+                        use_zhipu_domain=glm_ocr_raw.get("use_zhipu_domain", True),
+                        download_images=glm_ocr_raw.get("download_images", True),
+                        api_mode=glm_ocr_raw.get("api_mode", "file_parser"),
+                        timeout=glm_ocr_raw.get("timeout", 300),
+                    )
+            pdf_loader_settings = PdfLoaderSettings(
+                backend=pdf_loader.get("backend", "markitdown"),
+                glm_ocr=glm_ocr_settings,
             )
 
         settings = cls(
@@ -267,6 +308,8 @@ class Settings:
                 provider=_require_str(rerank, "provider", "rerank"),
                 model=_require_str(rerank, "model", "rerank"),
                 top_k=_require_int(rerank, "top_k", "rerank"),
+                api_key=rerank.get("api_key"),
+                base_url=rerank.get("base_url"),
             ),
             evaluation=EvaluationSettings(
                 enabled=_require_bool(evaluation, "enabled", "evaluation"),
@@ -281,6 +324,7 @@ class Settings:
             ),
             ingestion=ingestion_settings,
             vision_llm=vision_llm_settings,
+            pdf_loader=pdf_loader_settings,
         )
 
         return settings

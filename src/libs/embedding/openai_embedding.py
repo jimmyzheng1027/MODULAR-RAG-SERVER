@@ -62,7 +62,7 @@ class OpenAIEmbedding(BaseEmbedding):
         self.dimensions = getattr(settings.embedding, 'dimensions', None)
         
         # API key: explicit > env var
-        self.api_key = api_key or os.environ.get("OPENAI_API_KEY")
+        self.api_key = api_key or settings.embedding.api_key or os.environ.get("OPENAI_API_KEY")
         if not self.api_key:
             raise ValueError(
                 "OpenAI API key not provided. Set OPENAI_API_KEY environment variable "
@@ -70,11 +70,9 @@ class OpenAIEmbedding(BaseEmbedding):
             )
         
         # Base URL: explicit > settings > default
-        if base_url:
-            self.base_url = base_url
-        else:
-            settings_base_url = getattr(settings.embedding, 'base_url', None)
-            self.base_url = settings_base_url if settings_base_url else self.DEFAULT_BASE_URL
+        settings_endpoint = getattr(settings.embedding, "endpoint", None)
+        settings_base_url = getattr(settings.embedding, "base_url", None)
+        self.base_url = base_url or settings_endpoint or settings_base_url or self.DEFAULT_BASE_URL
         
         # Store any additional kwargs for future use
         self._extra_config = kwargs

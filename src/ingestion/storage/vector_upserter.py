@@ -115,6 +115,15 @@ class VectorUpserter:
             chunk_id = self._generate_chunk_id(chunk)
             chunk_ids.append(chunk_id)
             
+            # The dashboard and data_service expect 'doc_hash' in metadata 
+            # for querying chunks. It usually comes from the integrity checker
+            # or is passed down. We compute it from source_path if missing.
+            doc_hash = chunk.metadata.get("doc_hash")
+            if not doc_hash:
+                import hashlib
+                source_path = chunk.metadata.get("source_path", "")
+                doc_hash = hashlib.sha256(source_path.encode("utf-8")).hexdigest()
+            
             # Build storage record
             record = {
                 "id": chunk_id,
@@ -123,6 +132,7 @@ class VectorUpserter:
                     **chunk.metadata,  # Preserve all original metadata
                     "text": chunk.text,  # Store text for retrieval
                     "chunk_id": chunk_id,  # Redundant but useful for queries
+                    "doc_hash": doc_hash,  # Required by DataBrowser to filter chunks
                 },
             }
             records.append(record)

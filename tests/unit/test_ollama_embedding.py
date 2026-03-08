@@ -301,31 +301,33 @@ class TestOllamaEmbedding:
 # =============================================================================
 
 class TestOllamaEmbeddingFactoryIntegration:
-    """Test suite for Ollama Embedding factory integration."""
-    
-    def test_factory_creates_ollama_embedding(self, mock_settings_ollama: Any) -> None:
-        """Test that factory correctly creates Ollama embedding instance."""
-        # Register Ollama provider
-        EmbeddingFactory.register_provider("ollama", OllamaEmbedding)
-        
-        # Create via factory
-        embedding = EmbeddingFactory.create(mock_settings_ollama)
-        
-        # Assert correct type
-        assert isinstance(embedding, OllamaEmbedding)
-        assert embedding.model == "nomic-embed-text"
-    
-    def test_factory_with_override_kwargs(self, mock_settings_ollama: Any) -> None:
-        """Test factory with parameter overrides."""
-        EmbeddingFactory.register_provider("ollama", OllamaEmbedding)
-        
-        # Create with overrides
-        embedding = EmbeddingFactory.create(
-            mock_settings_ollama,
-            base_url="http://override:11434",
-            timeout=30.0,
-        )
-        
-        assert isinstance(embedding, OllamaEmbedding)
-        assert embedding.base_url == "http://override:11434"
-        assert embedding.timeout == 30.0
+    """Test suite for Ollama Embedding factory integration (LangChain-backed)."""
+
+    def test_factory_creates_langchain_embedding(self, mock_settings_ollama: Any) -> None:
+        """Test that factory creates a LangChainEmbeddingAdapter for ollama."""
+        from unittest.mock import patch, MagicMock
+        from src.libs.embedding.langchain_embedding import LangChainEmbeddingAdapter
+
+        mock_lc_emb = MagicMock()
+        with patch(
+            "src.libs.lc_llm.LCLLMFactory.create_embedding",
+            return_value=mock_lc_emb,
+        ):
+            embedding = EmbeddingFactory.create(mock_settings_ollama)
+            assert isinstance(embedding, LangChainEmbeddingAdapter)
+
+    def test_factory_returns_base_embedding_interface(self, mock_settings_ollama: Any) -> None:
+        """Test that factory result satisfies BaseEmbedding interface."""
+        from unittest.mock import patch, MagicMock
+        from src.libs.embedding.base_embedding import BaseEmbedding
+
+        mock_lc_emb = MagicMock()
+        mock_lc_emb.embed_documents.return_value = [[0.1, 0.2, 0.3]]
+        with patch(
+            "src.libs.lc_llm.LCLLMFactory.create_embedding",
+            return_value=mock_lc_emb,
+        ):
+            embedding = EmbeddingFactory.create(mock_settings_ollama)
+            assert isinstance(embedding, BaseEmbedding)
+            result = embedding.embed(["test"])
+            assert result == [[0.1, 0.2, 0.3]]

@@ -6,25 +6,25 @@
 # LLM Configuration
 # =============================================================================
 llm:
-  provider: "azure"  # Options: openai, azure, ollama, deepseek
-  model: "gpt-4o"
-  deployment_name: "gpt-4o"
-  azure_endpoint: ""  # Set your Azure OpenAI endpoint here
+  provider: "dashscope"  # Options: openai, azure, ollama, deepseek, qwen,dashscope
+  model: "qwen3.5-plus" 
+  deployment_name: "qwen3.5-plus"
+  base_url: ""  # Set your Azure OpenAI endpoint here
   api_version: "2024-02-15-preview"
   api_key: ""  # Set your Azure OpenAI API key here or use AZURE_OPENAI_API_KEY env var
   temperature: 0.0
-  max_tokens: 4096
+  max_tokens: 1000000
 
 # =============================================================================
 # Embedding Configuration
 # =============================================================================
 embedding:
-  provider: "azure"  # Options: openai, azure, ollama
-  model: "text-embedding-ada-002"
-  dimensions: 1536  # text-embedding-ada-002 固定维度 (不传递给API, 仅用于验证)
+  provider: "dashscope"  # Options: openai, azure, ollama，qwen
+  model: "text-embedding-v4"
+  dimensions: 1024  # text-embedding-ada-002 固定维度 (不传递给API, 仅用于验证)
   # Azure-specific settings (if provider is azure):
-  azure_endpoint: ""  # Set your Azure OpenAI endpoint here
-  deployment_name: "text-embedding-ada-002"
+  base_url: ""  # Set your Azure OpenAI endpoint here
+  deployment_name: "text-embedding-v4"
   api_version: "2024-02-15-preview"
   api_key: ""  # Set your Azure OpenAI API key here or use AZURE_OPENAI_API_KEY env var
   # OpenAI-specific settings (if provider is openai):
@@ -35,13 +35,14 @@ embedding:
 # =============================================================================
 vision_llm:
   enabled: true  # Set to true to enable vision capabilities
-  provider: "azure"  # Options: openai, azure, ollama
-  model: "gpt-4o"  # Options: gpt-4o, gpt-4-vision-preview (OpenAI), llava (Ollama)
+  provider: "dashscope"  # Options: openai, azure, ollama，qwen
+  model: "qwen3-vl-flash"  # Options: gpt-4o, gpt-4-vision-preview (OpenAI), llava (Ollama)
   # Azure-specific settings (if provider is azure):
-  azure_endpoint: ""
-  deployment_name: "gpt-4o"
+  base_url: ""
+  deployment_name: "qwen3-vl-flash"
   api_version: "2024-02-15-preview"
   api_key: ""
+  timeout: 120
   # Ollama-specific settings (if provider is ollama):
   # base_url: "http://localhost:11434"
   max_image_size: 2048  # Max dimension (width/height) for image compression
@@ -67,10 +68,16 @@ retrieval:
 # Rerank Configuration
 # =============================================================================
 rerank:
-  enabled: false
-  provider: "none"  # Options: none, cross_encoder, llm
-  model: "cross-encoder/ms-marco-MiniLM-L-6-v2"
+  enabled: true
+  provider: "dashscope"  # Options: none, cross_encoder, llm, api, dashscope
+  model: "qwen3-rerank"
   top_k: 5
+  api_key: ""  # Or set DASHSCOPE_API_KEY env var
+  # Cloud API reranker settings (only used when provider is "api"):
+  # base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1"
+  #   Jina:        https://api.jina.ai
+  #   SiliconFlow: https://api.siliconflow.cn
+  #   Cohere:      https://api.cohere.com/v2
 
 # =============================================================================
 # Evaluation Configuration
@@ -93,13 +100,31 @@ observability:
   structured_logging: true
 
 # =============================================================================
+# PDF Loader Configuration
+# =============================================================================
+pdf_loader:
+  backend: "glm_ocr"  # Options: markitdown, glm_ocr
+  # GLM-OCR specific settings (only used when backend is "glm_ocr"):
+  glm_ocr:
+    api_key: ""  # Zhipu API key, or set ZAI_API_KEY env var
+    use_zhipu_domain: true  # true = open.bigmodel.cn (mainland), false = api.z.ai (overseas)
+    download_images: true   # Download remote images to local storage
+    api_mode: "file_parser"  # file_parser (multipart, recommended) or layout_parsing (base64)
+    timeout: 300  # API request timeout in seconds
+
+# =============================================================================
 # Ingestion Configuration
 # =============================================================================
 ingestion:
-  chunk_size: 1000
+  chunk_size: 1500
   chunk_overlap: 200
-  splitter: "recursive"  # Options: recursive, semantic, fixed_length
+  splitter: "financial"  # Options: recursive, semantic, fixed_length, financial
   batch_size: 100
+
+  # Financial Splitter Configuration (v2 context-aware splitting)
+  financial_splitter:
+    context_max_length: 150   # Max chars for section-context prefix prepended to each chunk
+    table_context: true       # Prepend section headings to table chunks for retrieval
   
   # Chunk Refiner Configuration (C5)
   chunk_refiner:

@@ -7,18 +7,22 @@ Performance Optimizations:
 4. Parallel processing of unique images with thread-safe caching
 """
 
+import base64
 import re
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import List, Optional, Dict
 
+from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import HumanMessage
+
 from src.core.settings import Settings
 from src.core.types import Chunk
 from src.core.trace.trace_context import TraceContext
+from src.core.trace.langchain_callback import LangChainTraceCallback
 from src.ingestion.transform.base_transform import BaseTransform
-from src.libs.llm.base_vision_llm import BaseVisionLLM, ImageInput
-from src.libs.llm.llm_factory import LLMFactory
+from src.libs.lc_llm import LCLLMFactory
 from src.observability.logger import get_logger
 
 logger = get_logger(__name__)
@@ -44,26 +48,25 @@ class ImageCaptioner(BaseTransform):
     """
     
     def __init__(
-        self, 
-        settings: Settings, 
-        llm: Optional[BaseVisionLLM] = None
+        self,
+        settings: Settings,
+        llm: Optional[BaseChatModel] = None,
     ):
         self.settings = settings
-        self.llm = None
-        # Caption cache: image_id -> caption string (thread-safe with lock)
+        self.llm: Optional[BaseChatModel] = None
         self._caption_cache: Dict[str, str] = {}
         self._cache_lock = threading.Lock()
-        
-        # Check if vision LLM is enabled in settings
+
         if self.settings.vision_llm and self.settings.vision_llm.enabled:
-             try:
-                 self.llm = llm or LLMFactory.create_vision_llm(settings)
-             except Exception as e:
-                 logger.error(f"Failed to initialize Vision LLM: {e}")
-                 # We don't raise here to allow pipeline to continue without captioning
-                 # effectively falling back to no-op for this transform
+            try:
+                self.llm = llm or LCLLMFactory.create_vision_llm(settings)
+            except Exception as e:
+                logger.error(f"Failed to initialize Vision LLM: {e}")
         else:
-             logger.warning("Vision LLM is disabled or not configured. ImageCaptioner will skip processing.")
+            logger.warning(
+                "Vision LLM is disabled or not configured. "
+                "ImageCaptioner will skip processing."
+            )
         
         self.prompt = self._load_prompt()
         
@@ -89,48 +92,67 @@ class ImageCaptioner(BaseTransform):
         return [m.strip() for m in matches]
 
     def _get_caption(
-        self, 
-        img_id: str, 
-        img_path: str, 
-        trace: Optional[TraceContext] = None
+        self,
+        img_id: str,
+        img_path: str,
+        trace: Optional[TraceContext] = None,
     ) -> Optional[str]:
-        """Get caption for an image, using cache if available. Thread-safe.
-        
-        Args:
-            img_id: Image identifier
-            img_path: Path to image file
-            trace: Optional trace context
-            
-        Returns:
-            Caption string or None if failed
-        """
-        # Check cache first (thread-safe read)
+        """Get caption for an image, using cache if available. Thread-safe."""
         with self._cache_lock:
             if img_id in self._caption_cache:
                 logger.debug(f"Caption cache hit for image {img_id}")
                 return self._caption_cache[img_id]
-        
-        # Validate path
+
         if not img_path or not Path(img_path).exists():
             logger.warning(f"Image path not found: {img_path}")
             return None
-        
+
         try:
-            image_input = ImageInput(path=img_path)
-            response = self.llm.chat_with_image(
-                text=self.prompt,
-                image=image_input,
-                trace=trace
-            )
-            caption = response.content
-            
-            # Cache the result (thread-safe write)
+            image_data = Path(img_path).read_bytes()
+            b64 = base64.b64encode(image_data).decode("utf-8")
+
+            suffix = Path(img_path).suffix.lower()
+            mime_map = {
+                ".png": "image/png",
+                ".jpg": "image/jpeg",
+                ".jpeg": "image/jpeg",
+                ".gif": "image/gif",
+                ".webp": "image/webp",
+            }
+            mime = mime_map.get(suffix, "image/png")
+            data_uri = f"data:{mime};base64,{b64}"
+
+            # DashScope (qwen/dashscope) expects type "image" with "image" field;
+            # OpenAI-compatible providers expect type "image_url" with "image_url.url"
+            provider = ""
+            if self.settings.vision_llm:
+                provider = self.settings.vision_llm.provider.lower()
+
+            if provider in ("qwen", "dashscope"):
+                image_part = {"type": "image", "image": data_uri}
+            else:
+                image_part = {
+                    "type": "image_url",
+                    "image_url": {"url": data_uri},
+                }
+
+            message = HumanMessage(content=[
+                {"type": "text", "text": self.prompt},
+                image_part,
+            ])
+
+            config: dict = {}
+            if trace:
+                config["callbacks"] = [LangChainTraceCallback(trace)]
+
+            response = self.llm.invoke([message], config=config)
+            caption = response.content if hasattr(response, "content") else str(response)
+
             with self._cache_lock:
                 self._caption_cache[img_id] = caption
             logger.debug(f"Generated and cached caption for image {img_id}")
-            
             return caption
-            
+
         except Exception as e:
             logger.error(f"Failed to caption image {img_path}: {e}")
             return None

@@ -8,31 +8,28 @@ from unittest.mock import MagicMock, Mock, mock_open, patch
 import pytest
 
 from src.core.settings import LLMSettings, RerankSettings, Settings
-from src.libs.llm.base_llm import BaseLLM, ChatResponse, Message
 from src.libs.reranker.llm_reranker import LLMRerankError, LLMReranker
 
 
-class MockLLM(BaseLLM):
-    """Mock LLM for testing."""
-    
+class _MockResponse:
+    """Mimics AIMessage.content."""
+
+    def __init__(self, content: str):
+        self.content = content
+
+
+class MockLLM:
+    """Mock LangChain BaseChatModel for testing."""
+
     def __init__(self, response_content: str = "[]"):
         self.response_content = response_content
         self.call_count = 0
-        self.last_messages: Optional[List[Message]] = None
-    
-    def chat(
-        self,
-        messages: List[Message],
-        trace: Optional[Any] = None,
-        **kwargs: Any,
-    ) -> ChatResponse:
+        self.last_messages = None
+
+    def invoke(self, messages, *, config=None, **kwargs):
         self.call_count += 1
         self.last_messages = messages
-        return ChatResponse(
-            content=self.response_content,
-            model="mock-model",
-            usage={"prompt_tokens": 10, "completion_tokens": 10, "total_tokens": 20}
-        )
+        return _MockResponse(self.response_content)
 
 
 @pytest.fixture
@@ -384,15 +381,14 @@ class TestLLMRerankerReranking:
         prompt_file = tmp_path / "rerank.txt"
         prompt_file.write_text(sample_prompt)
         
-        # Mock LLM that raises exception
-        class FailingLLM(BaseLLM):
-            def chat(self, messages, trace=None, **kwargs):
+        class FailingLLM:
+            def invoke(self, messages, *, config=None, **kwargs):
                 raise RuntimeError("LLM service unavailable")
-        
+
         reranker = LLMReranker(
             settings=mock_settings,
             prompt_path=str(prompt_file),
-            llm=FailingLLM()
+            llm=FailingLLM(),
         )
         
         with pytest.raises(LLMRerankError, match="LLM call failed"):

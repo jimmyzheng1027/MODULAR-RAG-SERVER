@@ -131,10 +131,9 @@ class SparseEncoder:
     def _tokenize(self, text: str) -> List[str]:
         """Tokenize text into terms.
         
-        Current implementation:
-        - Split on whitespace and punctuation
-        - Optionally lowercase
-        - Filter by minimum term length
+        For English和数字，使用基于正则的 token（字母/数字/下划线/连字符）。
+        对于连续中文片段，使用简单的 2-gram 分片，以便在缺少外部分词依赖的情况下，
+        仍然对中文财报等长句有较好的 BM25 覆盖能力。
         
         Args:
             text: Input text to tokenize
@@ -142,17 +141,41 @@ class SparseEncoder:
         Returns:
             List of valid terms
         """
-        # Split on whitespace and common punctuation
-        # Keep alphanumeric and hyphens, underscores
-        tokens = re.findall(r'\b[\w-]+\b', text)
-        
-        # Apply lowercase if configured
+        # 正则：中文连续块、非中文块中的英文/数字 token
+        chinese_re = re.compile(r'[\u4e00-\u9fff]+')
+        alnum_re = re.compile(r'[A-Za-z0-9_-]+')
+
+        tokens: List[str] = []
+
+        last_end = 0
+        for m in chinese_re.finditer(text):
+            # 先处理前面的非中文部分
+            non_zh = text[last_end:m.start()]
+            if non_zh:
+                tokens.extend(alnum_re.findall(non_zh))
+
+            zh_block = m.group(0)
+            # 对中文连续片段做 2-gram（例如 "中国市场" -> "中国", "国市", "市场"）
+            if len(zh_block) == 1:
+                tokens.append(zh_block)
+            else:
+                for i in range(len(zh_block) - 1):
+                    tokens.append(zh_block[i : i + 2])
+
+            last_end = m.end()
+
+        # 处理最后一段非中文
+        tail = text[last_end:]
+        if tail:
+            tokens.extend(alnum_re.findall(tail))
+
+        # Apply lowercase if configured（仅影响英文/数字 token）
         if self.lowercase:
             tokens = [t.lower() for t in tokens]
-        
+
         # Filter by minimum length
         terms = [t for t in tokens if len(t) >= self.min_term_length]
-        
+
         return terms
     
     def get_corpus_stats(

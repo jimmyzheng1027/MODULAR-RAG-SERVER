@@ -111,10 +111,7 @@ class ChromaStore(BaseVectorStore):
         try:
             self.client = chromadb.PersistentClient(
                 path=str(self.persist_directory),
-                settings=ChromaSettings(
-                    anonymized_telemetry=False,
-                    allow_reset=True,
-                )
+                settings=ChromaSettings(anonymized_telemetry=False)
             )
         except Exception as e:
             raise RuntimeError(

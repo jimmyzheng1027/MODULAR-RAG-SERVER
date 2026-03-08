@@ -9,7 +9,6 @@ from src.core.settings import Settings
 from src.core.types import Chunk
 from src.core.trace.trace_context import TraceContext
 from src.ingestion.transform.chunk_refiner import ChunkRefiner
-from src.libs.llm.base_llm import BaseLLM
 
 
 # Fixtures
@@ -42,9 +41,11 @@ def mock_settings_with_llm():
 
 @pytest.fixture
 def mock_llm():
-    """Create mock LLM."""
-    llm = Mock(spec=BaseLLM)
-    llm.chat.return_value = "LLM refined text"
+    """Create mock LangChain LLM."""
+    llm = MagicMock()
+    response = MagicMock()
+    response.content = "LLM refined text"
+    llm.invoke.return_value = response
     return llm
 
 
@@ -211,47 +212,52 @@ class TestLLMEnhancement:
     def test_llm_success_path(self, mock_settings_with_llm, mock_llm, sample_chunk):
         """Test successful LLM refinement."""
         refiner = ChunkRefiner(mock_settings_with_llm, llm=mock_llm)
-        mock_llm.chat.return_value = "Beautifully refined text by LLM"
-        
-        # Mock prompt loading
+        response = MagicMock()
+        response.content = "Beautifully refined text by LLM"
+        mock_llm.invoke.return_value = response
+
         refiner._prompt_template = "Refine this: {text}"
-        
+
         result = refiner.transform([sample_chunk])
-        
+
         assert len(result) == 1
         assert "Beautifully refined" in result[0].text
         assert result[0].metadata['refined_by'] == 'llm'
-        mock_llm.chat.assert_called_once()
+        mock_llm.invoke.assert_called_once()
     
     def test_llm_fallback_on_failure(self, mock_settings_with_llm, mock_llm, sample_chunk):
         """Test fallback to rule-based when LLM fails."""
         refiner = ChunkRefiner(mock_settings_with_llm, llm=mock_llm)
-        mock_llm.chat.side_effect = Exception("LLM API error")
-        
+        mock_llm.invoke.side_effect = Exception("LLM API error")
+
         result = refiner.transform([sample_chunk])
-        
+
         assert len(result) == 1
         assert result[0].metadata['refined_by'] == 'rule'
     
     def test_llm_fallback_on_empty_response(self, mock_settings_with_llm, mock_llm, sample_chunk):
         """Test fallback when LLM returns empty string."""
         refiner = ChunkRefiner(mock_settings_with_llm, llm=mock_llm)
-        mock_llm.chat.return_value = ""
+        response = MagicMock()
+        response.content = ""
+        mock_llm.invoke.return_value = response
         refiner._prompt_template = "Refine: {text}"
-        
+
         result = refiner.transform([sample_chunk])
-        
+
         assert result[0].metadata['refined_by'] == 'rule'
     
     def test_llm_trace_recording(self, mock_settings_with_llm, mock_llm, sample_chunk):
         """Test trace records LLM enhancement count."""
         refiner = ChunkRefiner(mock_settings_with_llm, llm=mock_llm)
-        mock_llm.chat.return_value = "LLM result"
+        response = MagicMock()
+        response.content = "LLM result"
+        mock_llm.invoke.return_value = response
         refiner._prompt_template = "Refine: {text}"
         trace = TraceContext()
-        
+
         refiner.transform([sample_chunk], trace=trace)
-        
+
         stage_data = trace.get_stage_data('chunk_refiner')
         assert stage_data is not None
         assert stage_data['llm_enhanced_count'] == 1
@@ -353,25 +359,21 @@ class TestConfiguration:
     
     def test_lazy_llm_initialization(self, mock_settings_with_llm):
         """Test that LLM is only initialized when needed."""
-        with patch('src.ingestion.transform.chunk_refiner.LLMFactory.create') as mock_factory:
+        with patch('src.ingestion.transform.chunk_refiner.LCLLMFactory.create') as mock_factory:
             refiner = ChunkRefiner(mock_settings_with_llm)
-            
-            # LLM not initialized yet
+
             assert refiner._llm is None
             mock_factory.assert_not_called()
-            
-            # Access llm property triggers initialization
+
             _ = refiner.llm
             mock_factory.assert_called_once()
-    
+
     def test_llm_init_failure_disables_llm(self, mock_settings_with_llm):
         """Test that LLM initialization failure disables LLM mode."""
-        with patch('src.ingestion.transform.chunk_refiner.LLMFactory.create', side_effect=Exception("Init failed")):
+        with patch('src.ingestion.transform.chunk_refiner.LCLLMFactory.create', side_effect=Exception("Init failed")):
             refiner = ChunkRefiner(mock_settings_with_llm)
-            
-            # Try to access LLM
+
             llm = refiner.llm
-            
-            # LLM mode disabled after failure
+
             assert llm is None
             assert refiner.use_llm is False

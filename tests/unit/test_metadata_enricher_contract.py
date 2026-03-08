@@ -8,7 +8,6 @@ from src.ingestion.transform.metadata_enricher import MetadataEnricher
 from src.core.types import Chunk
 from src.core.settings import Settings
 from src.core.trace.trace_context import TraceContext
-from src.libs.llm.base_llm import Message
 
 
 # ============================================================================
@@ -251,81 +250,83 @@ class TestLLMEnhancement:
     def test_llm_success_path(self, mock_settings_llm_enabled, sample_chunk_simple, temp_prompt_file):
         """Should use LLM when enabled and successful."""
         mock_llm = Mock()
-        mock_llm.chat.return_value = (
+        response = Mock()
+        response.content = (
             "Title: Python Programming Guide\n"
             "Summary: A comprehensive guide to Python programming covering basic concepts and syntax.\n"
             "Tags: Python, programming, basics, tutorial"
         )
-        
+        mock_llm.invoke.return_value = response
+
         enricher = MetadataEnricher(
             mock_settings_llm_enabled,
             llm=mock_llm,
-            prompt_path=temp_prompt_file
+            prompt_path=temp_prompt_file,
         )
-        
+
         result = enricher.transform([sample_chunk_simple])
-        
+
         assert len(result) == 1
         assert result[0].metadata['title'] == "Python Programming Guide"
         assert "comprehensive guide" in result[0].metadata['summary']
         assert "Python" in result[0].metadata['tags']
         assert result[0].metadata['enriched_by'] == "llm"
-        mock_llm.chat.assert_called_once()
+        mock_llm.invoke.assert_called_once()
     
     def test_llm_fallback_on_failure(self, mock_settings_llm_enabled, sample_chunk_simple, temp_prompt_file):
         """Should fallback to rule-based on LLM failure."""
         mock_llm = Mock()
-        mock_llm.chat.side_effect = Exception("API Error")
-        
+        mock_llm.invoke.side_effect = Exception("API Error")
+
         enricher = MetadataEnricher(
             mock_settings_llm_enabled,
             llm=mock_llm,
-            prompt_path=temp_prompt_file
+            prompt_path=temp_prompt_file,
         )
-        
+
         result = enricher.transform([sample_chunk_simple])
-        
+
         assert len(result) == 1
         assert result[0].metadata['enriched_by'] == "rule"
         assert 'enrich_fallback_reason' in result[0].metadata
         assert result[0].metadata['enrich_fallback_reason'] == "llm_failed"
-        # Should still have valid metadata from rule-based
         assert result[0].metadata['title']
         assert result[0].metadata['summary']
     
     def test_llm_fallback_on_empty_response(self, mock_settings_llm_enabled, sample_chunk_simple, temp_prompt_file):
         """Should fallback to rule-based when LLM returns empty response."""
         mock_llm = Mock()
-        mock_llm.chat.return_value = ""
-        
+        response = Mock()
+        response.content = ""
+        mock_llm.invoke.return_value = response
+
         enricher = MetadataEnricher(
             mock_settings_llm_enabled,
             llm=mock_llm,
-            prompt_path=temp_prompt_file
+            prompt_path=temp_prompt_file,
         )
-        
+
         result = enricher.transform([sample_chunk_simple])
-        
+
         assert result[0].metadata['enriched_by'] == "rule"
         assert 'enrich_fallback_reason' in result[0].metadata
     
     def test_llm_trace_recording(self, mock_settings_llm_enabled, sample_chunk_simple, temp_prompt_file):
         """Should record LLM calls in trace context."""
         mock_llm = Mock()
-        mock_llm.chat.return_value = (
-            "Title: Test\nSummary: Test summary\nTags: test"
-        )
-        
+        response = Mock()
+        response.content = "Title: Test\nSummary: Test summary\nTags: test"
+        mock_llm.invoke.return_value = response
+
         enricher = MetadataEnricher(
             mock_settings_llm_enabled,
             llm=mock_llm,
-            prompt_path=temp_prompt_file
+            prompt_path=temp_prompt_file,
         )
         trace = TraceContext(trace_id="test_llm_trace")
-        
+
         enricher.transform([sample_chunk_simple], trace=trace)
-        
-        # Should have both llm_enrich and metadata_enricher stages
+
         assert trace.get_stage_data('llm_enrich') is not None
         assert trace.get_stage_data('metadata_enricher') is not None
 
@@ -421,32 +422,27 @@ class TestConfiguration:
     
     def test_lazy_llm_initialization(self, mock_settings_llm_enabled):
         """Should initialize LLM lazily when first accessed."""
-        with patch('src.ingestion.transform.metadata_enricher.LLMFactory.create') as mock_create:
+        with patch('src.ingestion.transform.metadata_enricher.LCLLMFactory.create') as mock_create:
             mock_llm = Mock()
             mock_create.return_value = mock_llm
-            
+
             enricher = MetadataEnricher(mock_settings_llm_enabled)
-            
-            # Should not create LLM yet
+
             mock_create.assert_not_called()
-            
-            # Access llm property
+
             _ = enricher.llm
-            
-            # Now should create
+
             mock_create.assert_called_once()
-    
+
     def test_llm_init_failure_disables_llm(self, mock_settings_llm_enabled):
         """Should disable LLM on initialization failure."""
-        with patch('src.ingestion.transform.metadata_enricher.LLMFactory.create') as mock_create:
+        with patch('src.ingestion.transform.metadata_enricher.LCLLMFactory.create') as mock_create:
             mock_create.side_effect = Exception("Init failed")
-            
+
             enricher = MetadataEnricher(mock_settings_llm_enabled)
-            
-            # Access llm property (will trigger init)
+
             _ = enricher.llm
-            
-            # Should disable LLM after failure
+
             assert enricher.use_llm is False
 
 

@@ -156,7 +156,9 @@ class CoreReranker:
             String identifier for the reranker type.
         """
         class_name = self._reranker.__class__.__name__
-        if "LLM" in class_name:
+        if "API" in class_name:
+            return "api"
+        elif "LLM" in class_name:
             return "llm"
         elif "CrossEncoder" in class_name:
             return "cross_encoder"

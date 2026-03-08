@@ -178,124 +178,176 @@ class PdfLoader(BaseLoader):
         
         return None
     
+    def _estimate_page_boundaries(self, text_content: str, doc) -> List[int]:
+        """Estimate where each page's content ends in the MarkItDown text.
+
+        Uses proportional mapping: PyMuPDF extracts per-page character counts,
+        then maps those proportions onto the MarkItDown output length to get
+        approximate page-end positions.
+
+        Returns:
+            List of end-of-page character offsets (one per page).
+        """
+        page_count = len(doc)
+        if page_count == 0:
+            return []
+
+        page_char_counts = [len(doc[i].get_text("text")) for i in range(page_count)]
+        total = sum(page_char_counts) or 1
+        text_len = len(text_content)
+
+        boundaries: List[int] = []
+        cumulative = 0
+        for count in page_char_counts:
+            cumulative += count
+            boundaries.append(int((cumulative / total) * text_len))
+
+        return boundaries
+
     def _extract_and_process_images(
         self,
         pdf_path: Path,
         text_content: str,
         doc_hash: str
     ) -> tuple[str, List[Dict[str, Any]]]:
-        """Extract images from PDF and insert placeholders.
-        
-        Uses PyMuPDF to extract images, save them to disk, and insert
-        placeholders in the text content.
-        
+        """Extract images from PDF and insert placeholders near their source pages.
+
+        Strategy:
+        1. Estimate page boundary positions in the MarkItDown text via
+           proportional per-page character counts from PyMuPDF.
+        2. Extract all images with PyMuPDF and group them by page.
+        3. Insert placeholder blocks at the estimated page boundaries in
+           reverse page order so earlier offsets remain valid.
+
         Args:
             pdf_path: Path to PDF file.
             text_content: Extracted text content.
             doc_hash: Document hash for image directory.
-            
+
         Returns:
             Tuple of (modified_text, images_metadata_list)
         """
         if not self.extract_images:
             logger.debug(f"Image extraction disabled for {pdf_path}")
             return text_content, []
-        
+
         if not PYMUPDF_AVAILABLE:
             logger.warning(f"PyMuPDF not available, skipping image extraction for {pdf_path}")
             return text_content, []
-        
-        images_metadata = []
+
+        images_metadata: List[Dict[str, Any]] = []
         modified_text = text_content
-        
+
         try:
-            # Create image storage directory
             image_dir = self.image_storage_dir / doc_hash
             image_dir.mkdir(parents=True, exist_ok=True)
-            
-            # Open PDF with PyMuPDF
+
             doc = fitz.open(pdf_path)
-            
-            # Track text offset for placeholder insertion
-            text_offset = 0
-            
+
+            page_boundaries = self._estimate_page_boundaries(modified_text, doc)
+
+            # Phase 1: extract every image and group by page
+            page_images_map: Dict[int, List[tuple]] = {}
+
             for page_num in range(len(doc)):
                 page = doc[page_num]
                 image_list = page.get_images(full=True)
-                
+
                 for img_index, img_info in enumerate(image_list):
                     try:
-                        # Extract image
                         xref = img_info[0]
                         base_image = doc.extract_image(xref)
                         image_bytes = base_image["image"]
                         image_ext = base_image["ext"]
-                        
-                        # Generate image ID and filename
+
                         image_id = self._generate_image_id(doc_hash, page_num + 1, img_index + 1)
                         image_filename = f"{image_id}.{image_ext}"
                         image_path = image_dir / image_filename
-                        
-                        # Save image
+
                         with open(image_path, "wb") as img_file:
                             img_file.write(image_bytes)
-                        
-                        # Get image dimensions
+
                         try:
                             img = Image.open(io.BytesIO(image_bytes))
                             width, height = img.size
                         except Exception:
                             width, height = 0, 0
-                        
-                        # Create placeholder
+
                         placeholder = f"[IMAGE: {image_id}]"
-                        
-                        # Insert placeholder at end of current page's content
-                        # (simplified - in production, you'd parse page boundaries)
-                        insert_position = len(modified_text)
-                        modified_text += f"\n{placeholder}\n"
-                        
-                        # Convert path to be relative to project root or absolute
+
                         try:
                             relative_path = image_path.relative_to(Path.cwd())
                         except ValueError:
-                            # If not in cwd, use absolute path
                             relative_path = image_path.absolute()
-                        
-                        # Record metadata
-                        image_metadata = {
+
+                        image_metadata: Dict[str, Any] = {
                             "id": image_id,
                             "path": str(relative_path),
                             "page": page_num + 1,
-                            "text_offset": insert_position + 1,  # +1 for newline
                             "text_length": len(placeholder),
                             "position": {
                                 "width": width,
                                 "height": height,
                                 "page": page_num + 1,
-                                "index": img_index
-                            }
+                                "index": img_index,
+                            },
                         }
+
+                        page_images_map.setdefault(page_num, []).append(
+                            (placeholder, image_metadata)
+                        )
                         images_metadata.append(image_metadata)
-                        
+
                         logger.debug(f"Extracted image {image_id} from page {page_num + 1}")
-                        
+
                     except Exception as e:
-                        logger.warning(f"Failed to extract image {img_index} from page {page_num + 1}: {e}")
+                        logger.warning(
+                            f"Failed to extract image {img_index} from page {page_num + 1}: {e}"
+                        )
                         continue
-            
+
             doc.close()
-            
+
+            # Phase 2: insert placeholders at page boundaries (reverse order
+            # so that earlier offsets are not invalidated by later insertions)
+            for page_num in sorted(page_images_map.keys(), reverse=True):
+                boundary = (
+                    page_boundaries[page_num]
+                    if page_num < len(page_boundaries)
+                    else len(modified_text)
+                )
+
+                # Snap forward to the next line boundary for clean insertion
+                newline_pos = modified_text.find("\n", boundary)
+                insert_pos = (newline_pos + 1) if newline_pos != -1 else len(modified_text)
+
+                placeholder_block = ""
+                for placeholder_str, _ in page_images_map[page_num]:
+                    placeholder_block += f"\n{placeholder_str}\n"
+
+                modified_text = (
+                    modified_text[:insert_pos]
+                    + placeholder_block
+                    + modified_text[insert_pos:]
+                )
+
+            # Phase 3: back-fill text_offset in metadata now that all
+            # placeholders have their final positions
+            for img_meta in images_metadata:
+                placeholder = f"[IMAGE: {img_meta['id']}]"
+                pos = modified_text.find(placeholder)
+                if pos != -1:
+                    img_meta["text_offset"] = pos
+
             if images_metadata:
                 logger.info(f"Extracted {len(images_metadata)} images from {pdf_path}")
             else:
                 logger.debug(f"No images found in {pdf_path}")
-            
+
             return modified_text, images_metadata
-            
+
         except Exception as e:
             logger.warning(f"Image extraction failed for {pdf_path}: {e}")
-            # Graceful degradation: return original text without images
             return text_content, []
     
     @staticmethod

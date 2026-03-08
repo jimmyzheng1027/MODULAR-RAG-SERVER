@@ -1,22 +1,18 @@
 """
 Embedding Module.
 
-This package contains embedding service abstractions and implementations:
-- Base embedding class
-- Embedding factory
-- Provider implementations (OpenAI, Azure, Ollama)
+This package provides embedding abstractions backed by LangChain:
+- BaseEmbedding: abstract interface
+- EmbeddingFactory: config-driven creation via LangChain
+- LangChainEmbeddingAdapter: wraps LangChain Embeddings
 """
 
-from src.libs.embedding.azure_embedding import AzureEmbedding
 from src.libs.embedding.base_embedding import BaseEmbedding
 from src.libs.embedding.embedding_factory import EmbeddingFactory
-from src.libs.embedding.ollama_embedding import OllamaEmbedding
-from src.libs.embedding.openai_embedding import OpenAIEmbedding
+from src.libs.embedding.langchain_embedding import LangChainEmbeddingAdapter
 
 __all__ = [
     "BaseEmbedding",
     "EmbeddingFactory",
-    "OpenAIEmbedding",
-    "AzureEmbedding",
-    "OllamaEmbedding",
+    "LangChainEmbeddingAdapter",
 ]

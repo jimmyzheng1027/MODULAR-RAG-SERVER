@@ -205,7 +205,9 @@ class GetDocumentSummaryTool:
                 "Install it with: pip install chromadb"
             )
         
-        persist_path = Path(self.config.persist_directory).resolve()
+        from src.core.settings import resolve_path
+
+        persist_path = resolve_path(self.config.persist_directory)
         
         if not persist_path.exists():
             logger.warning(f"ChromaDB directory does not exist: {persist_path}")
@@ -214,10 +216,7 @@ class GetDocumentSummaryTool:
         try:
             self._chroma_client = chromadb.PersistentClient(
                 path=str(persist_path),
-                settings=ChromaSettings(
-                    anonymized_telemetry=False,
-                    allow_reset=True,
-                )
+                settings=ChromaSettings(anonymized_telemetry=False),
             )
             return self._chroma_client
         except Exception as e:

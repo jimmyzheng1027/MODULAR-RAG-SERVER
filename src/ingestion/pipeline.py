@@ -28,6 +28,7 @@ from src.observability.logger import get_logger
 # Libs layer imports
 from src.libs.loader.file_integrity import SQLiteIntegrityChecker
 from src.libs.loader.pdf_loader import PdfLoader
+from src.libs.loader.glm_ocr_pdf_loader import GlmOcrPdfLoader
 from src.libs.embedding.embedding_factory import EmbeddingFactory
 from src.libs.vector_store.vector_store_factory import VectorStoreFactory
 
@@ -141,12 +142,29 @@ class IngestionPipeline:
         self.integrity_checker = SQLiteIntegrityChecker(db_path=str(resolve_path("data/db/ingestion_history.db")))
         logger.info("  ✓ FileIntegrityChecker initialized")
         
-        # Stage 2: Loader
-        self.loader = PdfLoader(
-            extract_images=True,
-            image_storage_dir=str(resolve_path(f"data/images/{collection}"))
-        )
-        logger.info("  ✓ PdfLoader initialized")
+        # Stage 2: Loader (backend selected via settings.pdf_loader.backend)
+        image_dir = str(resolve_path(f"data/images/{collection}"))
+        pdf_cfg = settings.pdf_loader
+        self.loader_backend = pdf_cfg.backend if pdf_cfg else "markitdown"
+        loader_backend = self.loader_backend
+
+        if loader_backend == "glm_ocr":
+            glm_cfg = pdf_cfg.glm_ocr if pdf_cfg else None
+            self.loader = GlmOcrPdfLoader(
+                api_key=glm_cfg.api_key if glm_cfg else None,
+                use_zhipu_domain=glm_cfg.use_zhipu_domain if glm_cfg else True,
+                download_images=glm_cfg.download_images if glm_cfg else True,
+                api_mode=glm_cfg.api_mode if glm_cfg else "file_parser",
+                image_storage_dir=image_dir,
+                timeout=float(glm_cfg.timeout) if glm_cfg else 300.0,
+            )
+            logger.info("  ✓ GlmOcrPdfLoader initialized (backend=glm_ocr, api_mode=%s)", self.loader.api_mode)
+        else:
+            self.loader = PdfLoader(
+                extract_images=True,
+                image_storage_dir=image_dir,
+            )
+            logger.info("  ✓ PdfLoader initialized (backend=markitdown)")
         
         # Stage 3: Chunker
         self.chunker = DocumentChunker(settings)
@@ -158,6 +176,13 @@ class IngestionPipeline:
         
         self.metadata_enricher = MetadataEnricher(settings)
         logger.info(f"  ✓ MetadataEnricher initialized (use_llm={self.metadata_enricher.use_llm})")
+        
+        # Optional section/table metadata enrichment (no external dependencies)
+        from src.ingestion.transform.section_table_metadata_transform import (
+            SectionTableMetadataTransform,
+        )
+        self.section_table_metadata = SectionTableMetadataTransform()
+        logger.info("  ✓ SectionTableMetadataTransform initialized")
         
         self.image_captioner = ImageCaptioner(settings)
         has_vision = self.image_captioner.llm is not None
@@ -273,7 +298,7 @@ class IngestionPipeline:
             }
             if trace is not None:
                 trace.record_stage("load", {
-                    "method": "markitdown",
+                    "method": self.loader_backend,
                     "doc_id": document.id,
                     "text_length": len(document.text),
                     "image_count": image_count,
@@ -295,6 +320,11 @@ class IngestionPipeline:
                 logger.info(f"  First chunk ID: {chunks[0].id}")
                 logger.info(f"  First chunk preview: {chunks[0].text[:100]}...")
             
+            # Inject file_hash into every chunk so VectorUpserter stores the
+            # correct doc_hash (must match ingestion_history.db's file_hash).
+            for chunk in chunks:
+                chunk.metadata["doc_hash"] = file_hash
+
             stages["chunking"] = {
                 "chunk_count": len(chunks),
                 "avg_chunk_size": sum(len(c.text) for c in chunks) // len(chunks) if chunks else 0
@@ -338,8 +368,12 @@ class IngestionPipeline:
             enriched_by_rule = sum(1 for c in chunks if c.metadata.get("enriched_by") == "rule")
             logger.info(f"      LLM enriched: {enriched_by_llm}, Rule enriched: {enriched_by_rule}")
             
-            # 4c: Image Captioning
-            logger.info("  4c. Image Captioning...")
+            # 4c: Section/Table Metadata
+            logger.info("  4c. Section/Table Metadata Enrichment...")
+            chunks = self.section_table_metadata.transform(chunks, trace)
+            
+            # 4d: Image Captioning
+            logger.info("  4d. Image Captioning...")
             chunks = self.image_captioner.transform(chunks, trace)
             captioned = sum(1 for c in chunks if c.metadata.get("image_captions"))
             logger.info(f"      Chunks with captions: {captioned}")
@@ -347,6 +381,7 @@ class IngestionPipeline:
             stages["transform"] = {
                 "chunk_refiner": {"llm": refined_by_llm, "rule": refined_by_rule},
                 "metadata_enricher": {"llm": enriched_by_llm, "rule": enriched_by_rule},
+                "section_table_metadata": {},  # counts are recorded inside transform
                 "image_captioner": {"captioned_chunks": captioned}
             }
             _elapsed_transform = (time.monotonic() - _t0_transform) * 1000.0
@@ -439,6 +474,9 @@ class IngestionPipeline:
             logger.info(f"      Stored {len(vector_ids)} vectors")
             
             # 6b: BM25 Index
+            # Sync chunk IDs so BM25 uses the same deterministic IDs as the vector store
+            for stat, vid in zip(sparse_stats, vector_ids):
+                stat["chunk_id"] = vid
             logger.info("  6b. BM25 Index...")
             self.bm25_indexer.build(sparse_stats, collection=self.collection, trace=trace)
             logger.info(f"      Index built for {len(sparse_stats)} documents")
